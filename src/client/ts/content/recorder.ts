@@ -1,13 +1,13 @@
 import { createElement } from 'harmony-ui';
 import { Map2 } from 'harmony-utils';
 import { EXTENSION_NAME } from './constants';
-import { Controller, IdentifyShader, RecompileShader } from './controller';
+import { Controller, IdentifyShader, RecompileProgram, ResetShader } from './controller';
 import { getOriginalMethod } from './methods';
 import { readyPromise } from './ready';
 import { ContextType, Record } from './record';
 import renderTextureFragment from './shaders/rendertexture_fragment.glsl';
 import renderTextureVertex from './shaders/rendertexture_vertex.glsl';
-import { WebGLAnyRenderingContext } from './types';
+import { ShaderType, WebGLAnyRenderingContext } from './types';
 
 
 const GL_FRAGMENT_SHADER = 0x8B30;
@@ -16,6 +16,7 @@ const SHADER_TYPE = 0x8B4F;
 
 export type ShaderRecord = {
 	name: string;
+	shader: WebGLShader;
 	type: GLenum;
 	source?: string;
 	contextType: ContextType;
@@ -23,7 +24,8 @@ export type ShaderRecord = {
 	deleted: boolean;
 }
 
-type ProgramRecord = {
+export type ProgramRecord = {
+	name: string;
 	program: WebGLProgram;
 	contextType: ContextType;
 	context: WebGLAnyRenderingContext;
@@ -58,11 +60,13 @@ export class Recorder {
 	#recording = false;
 	#currentId = 0;
 	#currentShaderId = 0;
+	#currentProgramId = 0;
 	#lastRequestAnimationFrame = -1;
 	readonly #records = new Set<Record>();
 	readonly #shaders = new Map<WebGLShader, ShaderRecord>();
 	readonly #shadersByName = new Map<string, WebGLShader>();
 	readonly #programs = new Map<WebGLProgram, ProgramRecord>();
+	readonly #programsByName = new Map<string, ProgramRecord>();
 	/** Uniform locations known to the site */
 	readonly #siteUniformLocation = new Map2<WebGLProgram, string, WebGLUniformLocation | null>();
 	/** Map the old uniform location to the new one */
@@ -87,9 +91,9 @@ export class Recorder {
 
 
 	constructor() {
-		Controller.addEventListener('recompileshader', (event) => this.#recompileShader(event.detail));
-		Controller.addEventListener('identifyshader', (event) => this.#identifyShader(event.detail));
-		Controller.addEventListener('resetshader', (event) => this.#resetShader(event.detail));
+		Controller.addEventListener('recompileprogram', event => this.#recompileProgram(event.detail));
+		Controller.addEventListener('identifyshader', event => this.#identifyShader(event.detail));
+		Controller.addEventListener('resetshader', event => this.#resetShader(event.detail));
 
 		readyPromise.then(() =>
 			this.#htmlCanvasContainer = createElement('div', {
@@ -145,12 +149,19 @@ export class Recorder {
 		return `Shader ${++this.#currentShaderId}`;
 	}
 
+	#getProgramName(): string {
+		return `Shader ${++this.#currentProgramId}`;
+	}
+
 	#processRecord(contextType: ContextType, context: WebGLAnyRenderingContext, functionName: string, func: Function, args: any[]): any {
 		switch (functionName) {
 			case 'createProgram':
 				{
 					const program = func.apply(context, args);
-					this.#programs.set(program, { program, contextType, context, } as ProgramRecord);
+					const name = this.#getProgramName();
+					const programRecord: ProgramRecord = { name, program, contextType, context, };
+					this.#programs.set(program, programRecord);
+					this.#programsByName.set(name, programRecord);
 					//console.debug(`A ${contextType} program was created`, result, args[0]);
 					return program;
 				}
@@ -169,16 +180,20 @@ export class Recorder {
 				const type = getShaderType(shader.type);
 
 				program[type] = args[1];
+
+				Controller.dispatchEvent('attachshader', { detail: program });
 				//console.debug(`A ${contextType} shader was attached`, args[0], args[1]);
 				//console.debug(program);
 				break;
 			case 'createShader':
 				{
-					const shader = func.apply(context, args);
-					const shaderRecord = { name: this.#getShaderName(), type: args[0] as GLenum, contextType, context, deleted: false, } as ShaderRecord;
-					this.#addShader(shader, shaderRecord);
+					const shader: WebGLShader | null = func.apply(context, args);
+					if (shader) {
+						const shaderRecord: ShaderRecord = { name: this.#getShaderName(), shader, type: args[0] as GLenum, contextType, context, deleted: false, };
+						this.#addShader(shader, shaderRecord);
+						Controller.dispatchEvent('shaderadded', { detail: shaderRecord });
+					}
 					//console.debug(`A ${contextType} ${getShaderType(args[0])} shader was created`, result, args[0]);
-					Controller.dispatchEvent('shaderadded', { detail: shaderRecord });
 					return shader;
 				}
 				break;
@@ -269,6 +284,12 @@ export class Recorder {
 				this.#handleTexImage2D(contextType, context, args, 'compressedTexImage2D');
 				func.apply(context, args);
 				break;
+			case 'getError':
+				const error = func.apply(context, args);
+				if (error !== 0) {
+					//console.info(`getError returned ${error}`);
+				}
+				return error;
 			default:
 				return func.apply(context, args);
 				break;
@@ -505,7 +526,7 @@ export class Recorder {
 				shaderType = getShaderParameter.apply(context, [webGLShader, SHADER_TYPE]);
 			}
 
-			shader = { name: this.#getShaderName(), type: shaderType, contextType, context, deleted: false, } as ShaderRecord;
+			shader = { name: this.#getShaderName(), shader: webGLShader, type: shaderType, contextType, context, deleted: false, };
 			this.#addShader(webGLShader, shader);
 		}
 
@@ -528,13 +549,15 @@ export class Recorder {
 	}
 
 	#getProgram(contextType: ContextType, context: WebGLAnyRenderingContext, webGLProgram: WebGLProgram): ProgramRecord {
-		let program = this.#programs.get(webGLProgram);
+		let programRecord = this.#programs.get(webGLProgram);
 		// Program should exist at this point, but just in case
-		if (!program) {
-			program = { program: webGLProgram, contextType, context, };
-			this.#programs.set(webGLProgram, program);
+		if (!programRecord) {
+			const name = this.#getProgramName();
+			programRecord = { name, program: webGLProgram, contextType, context, };
+			this.#programs.set(webGLProgram, programRecord);
+			this.#programsByName.set(name, programRecord);
 		}
-		return program;
+		return programRecord;
 	}
 
 	requestAnimationFrame(time: DOMHighResTimeStamp): void {
@@ -548,13 +571,22 @@ export class Recorder {
 		Controller.dispatchEvent('requestanimationframe', { detail: time });
 	}
 
-	#recompileShader({ name, source }: RecompileShader): void {
-		const webGLShader = this.#shadersByName.get(name);
-		if (!webGLShader) {
+	#recompileProgram({ name, type, source }: RecompileProgram): void {
+		const program = this.#programsByName.get(name);
+		if (!program) {
+			console.warn(`Program not found: ${name}`);
 			return;
 		}
+
+		const webGLShader = program[type];
+		if (!webGLShader) {
+			console.warn(`Shader not found for type: ${type}`);
+			return;
+		}
+
 		const shader = this.#shaders.get(webGLShader);
 		if (!shader) {
+			console.warn(`Shader not found for type: ${type}`);
 			return;
 		}
 
@@ -661,9 +693,16 @@ export class Recorder {
 		}
 	}
 
-	#identifyShader({ name }: IdentifyShader): void {
+	#identifyShader({ name, /*type*/ }: IdentifyShader): void {
 		console.info('identifyShader', name);
-		const webGLShader = this.#shadersByName.get(name);
+		const program = this.#programsByName.get(name);
+		if (!program) {
+			console.warn(`Program not found: ${name}`);
+			return;
+		}
+
+		const webGLShader = program['fragment'];
+		//const webGLShader = this.#shadersByName.get(name);
 		if (!webGLShader) {
 			console.error(`${EXTENSION_NAME} can't identify shader ${name}: shader not found`);
 			return;
@@ -691,7 +730,7 @@ export class Recorder {
 				continue;
 			}
 
-			recompileFragments.set(fragmentName, identify_shader_glsl_v1);
+			recompileFragments.set(programRecord.name, identify_shader_glsl_v1);
 
 			// In case of a webgl2 context, look for the vertex shader version, our injected fragment shader must match
 			const vertexShader = this.#shaders.get(programRecord.vertex!);
@@ -703,7 +742,7 @@ export class Recorder {
 				}
 
 				if (lines[0] === '#version 300 es') {
-					recompileFragments.set(fragmentName, identify_shader_glsl_v3);
+					recompileFragments.set(programRecord.name, identify_shader_glsl_v3);
 				}
 			}
 
@@ -711,7 +750,7 @@ export class Recorder {
 
 		// Recompile all
 		for (const [name, source] of recompileFragments) {
-			this.#recompileShader({ name, source });
+			this.#recompileProgram({ name, type: 'fragment', source });
 			/*
 			if (contextType == 'webgl') {
 			} else if (contextType == 'webgl2') {
@@ -721,9 +760,16 @@ export class Recorder {
 		}
 	}
 
-	#resetShader({ name }: IdentifyShader): void {
-		console.info('resetShader', name);
-		const webGLShader = this.#shadersByName.get(name);
+	#resetShader({ name, type }: ResetShader): void {
+		console.info('resetShader', name, type);
+		const program = this.#programsByName.get(name);
+		if (!program) {
+			console.warn(`Program not found: ${name}`);
+			return;
+		}
+
+		const webGLShader = program[type];
+		//const webGLShader = this.#shadersByName.get(name);
 		if (!webGLShader) {
 			console.error(`${EXTENSION_NAME} can't reset shader ${name}: shader not found`);
 			return;
@@ -740,11 +786,11 @@ export class Recorder {
 			return;
 		}
 
-		this.#recompileShader({ name, source: shader.source });
+		this.#recompileProgram({ name, type, source: shader.source });
 	}
 }
 
-export function getShaderType(type: GLenum): 'vertex' | 'fragment' | 'unknown' {
+export function getShaderType(type: GLenum): ShaderType {
 	switch (type) {
 		case GL_VERTEX_SHADER:
 			return 'vertex';

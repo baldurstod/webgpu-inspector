@@ -6,7 +6,8 @@ import shaderEditorCSS from '../../../css/shadereditor.css';
 import { SUFFIX } from '../constants';
 import { Controller } from '../controller';
 import { getRuntimeURL } from '../messages';
-import { getShaderType, ShaderRecord } from '../recorder';
+import { ProgramRecord, ShaderRecord } from '../recorder';
+import { ShaderType } from '../types';
 import { ViewComponent } from './component';
 
 const ACE_URL = './assets/js/ace-builds/src-min/ace.js';
@@ -18,12 +19,17 @@ export class ShaderEditor implements ViewComponent {
 	#htmlRecompile: HTMLButtonElement;
 	#htmlIdentify: HTMLHarmonyToggleButtonElement;
 	//#htmlShaderSource: HTMLTextAreaElement;
-	#shaders = new Map<string, ShaderRecord>()
+	#shaders = new Map<WebGLShader, ShaderRecord>()
+	#programs = new Map<string, ProgramRecord>()
 	#selectedShader?: string;
+	#selectedShaderType?: ShaderType;
 	#shaderEditor?: Ace.Editor;
 	#sessions = new Map<string, Ace.EditSession>;
 	#identify = false;
 	#identifiedShader: string | null = null;
+	#shaderName = '';
+	#shaderType: ShaderType = 'unknown';
+	#htmlShaderType = new Map<ShaderType, HTMLButtonElement>();
 
 	constructor() {
 		this.#shadowRoot = this.htmlElement.attachShadow({ mode: 'closed' });
@@ -33,6 +39,8 @@ export class ShaderEditor implements ViewComponent {
 		defineHarmonyToggleButton(SUFFIX);
 
 		let editorContainer;
+		let vertexButton;
+		let fragmentButton;
 		createElement('div', {
 			class: 'editor',
 			parent: this.#shadowRoot,
@@ -41,10 +49,19 @@ export class ShaderEditor implements ViewComponent {
 					class: 'select-container',
 					childs: [
 						this.#htmlShaderSelect = createElement('select', {
-							$input: (event: Event) => {
-								this.#selectShader((event.target as HTMLSelectElement).value);
-							}
-						}) as HTMLSelectElement,
+							//$input: event => this.#selectShader((event.target as HTMLSelectElement).value)
+							$input: event => this.#setShaderName((event.target as HTMLSelectElement).value),
+						}),
+						vertexButton = createElement('button', {
+							class: 'shader-type',
+							i18n: '#vertex_shader_short',
+							$click: () => this.#setShaderType('vertex'),
+						}),
+						fragmentButton = createElement('button', {
+							class: 'shader-type',
+							i18n: '#fragment_shader_short',
+							$click: () => this.#setShaderType('fragment'),
+						}),
 						this.#htmlIdentify = createElement('harmony-toggle-button' + SUFFIX, {
 							class: 'identify-shader',
 							disabled: true,
@@ -84,17 +101,29 @@ export class ShaderEditor implements ViewComponent {
 			],
 		});
 
+		this.#htmlShaderType.set('vertex', vertexButton);
+		this.#htmlShaderType.set('fragment', fragmentButton);
+
 		Controller.addEventListener('shadersource', (event) => {
 			//console.log(event.detail);
-			this.#shaders.set(event.detail.name, event.detail);
-			this.#reloadShaderList();
+			this.#shaders.set(event.detail.shader, event.detail);
+			//this.#reloadProgramList();
 		});
+
+		Controller.addEventListener('attachshader', (event) => {
+			//console.log(event.detail);
+			this.#programs.set(event.detail.name, event.detail);
+			this.#reloadProgramList();
+		});
+
 		/*
 		Controller.addEventListener('shaderdeleted', (event) => {
 			this.#shaders.delete(event.detail.name);
 			this.#reloadShaderList();
 		});
 		*/
+
+		this.#setShaderType('vertex');
 
 
 		void this.#initEditor(editorContainer);
@@ -119,21 +148,36 @@ export class ShaderEditor implements ViewComponent {
 			this.#recompileTimeout = setTimeout(() => { this.recompile() }, this.#recompileDelay);//TODO:
 		});
 		*/
-		this.#reloadShaderList();
+		this.#reloadProgramList();
 
 	}
 
-	#reloadShaderList(): void {
+	#reloadProgramList(): void {
 		this.#htmlShaderSelect.innerText = '';
 
-		for (const [, shader] of this.#shaders) {
-			const option = createElement('option', {
+		for (const [, program] of this.#programs) {
+			createElement('option', {
 				class: 'shader-editor-shader-list-shader',
-				value: shader.name,
-				innerText: `${shader.name} ${getShaderType(shader.type)}`,
+				value: `${program.name}`,
+				innerText: `${program.name}`,
+				'data-shader': true,
+				parent: this.#htmlShaderSelect,
+				/*
+				childs: [
+					createElement('button', { innerText: 'vertex' }),
+					createElement('button', { innerText: 'fragment' }),
+				]
+				*/
+			}) as HTMLOptionElement;
+			/*
+			createElement('option', {
+				class: 'shader-editor-shader-list-shader',
+				value: `${program.name}`,
+				innerText: `${program.name} fragment`,
 				'data-shader': true,
 				parent: this.#htmlShaderSelect,
 			}) as HTMLOptionElement;
+			*/
 
 			/*
 			if (this.#editMode == EDIT_MODE_SHADER && this.getEditorShaderName() == shaderName) {
@@ -143,36 +187,57 @@ export class ShaderEditor implements ViewComponent {
 		}
 
 		//display(this.#htmlIdentify, this.#shaders.size > 0);
-		this.#htmlIdentify.disabled = this.#shaders.size == 0;
+		this.#htmlIdentify.disabled = this.#programs.size == 0;
 
 		if (!this.#selectedShader) {
-			this.#selectShader(this.#htmlShaderSelect.value);
+			//this.#selectShader(/*this.#htmlShaderSelect.value, 'vertex'*/);
+			this.#setShaderName(this.#htmlShaderSelect.value);
 		} else {
 			this.#htmlShaderSelect.value = this.#selectedShader;
 		}
 	}
 
-	#selectShader(name: string): void {
+	#setShaderName(name: string): void {
+		this.#shaderName = name;
+		this.#selectShader();
+	}
+
+	#setShaderType(type: ShaderType): void {
+		this.#htmlShaderType.forEach(button => button.classList.remove('selected'));
+		this.#htmlShaderType.get(type)?.classList.add('selected');
+		this.#shaderType = type;
+		this.#selectShader();
+	}
+
+	//#selectShader(name: string, type: 'vertex' | 'fragment'): void {
+	#selectShader(): void {
+		const name = this.#shaderName;
+		const type = this.#shaderType;
 		if (!this.#shaderEditor) {
 			return;
 		}
 
-		if (name === this.#selectedShader) {
+		if (name === this.#selectedShader && type === this.#selectedShaderType) {
 			return;
 		}
 
-		this.#selectedShader = name;
-
-		const shader = this.#shaders.get(name);
-		if (!shader) {
+		const program = this.#programs.get(name);
+		if (!program) {
 			return;
+		}
+
+		const shader = this.#shaders.get(program[type]!);
+
+		if (shader) {
+			this.#selectedShader = name;
+			this.#selectedShaderType = type;
 		}
 
 		const editSession = this.#getSession(name);
 
 		this.#shaderEditor.setSession(editSession);
 
-		editSession.doc.setValue(shader.source ?? '');
+		editSession.doc.setValue(shader?.source ?? '');
 
 		// Change the shader identification
 		this.#identifyShader(this.#identify);
@@ -203,9 +268,10 @@ export class ShaderEditor implements ViewComponent {
 			return;
 		}
 
-		Controller.dispatchEvent('recompileshader', {
+		Controller.dispatchEvent('recompileprogram', {
 			detail: {
 				name: this.#htmlShaderSelect.value,
+				type: this.#shaderType,
 				source: shaderSource,
 			}
 		});
@@ -219,6 +285,7 @@ export class ShaderEditor implements ViewComponent {
 			Controller.dispatchEvent('resetshader', {
 				detail: {
 					name: this.#identifiedShader,
+					type: 'fragment',
 				}
 			});
 		}
@@ -228,6 +295,7 @@ export class ShaderEditor implements ViewComponent {
 			Controller.dispatchEvent('identifyshader', {
 				detail: {
 					name: this.#identifiedShader,
+					//type: this.#shaderType,
 				}
 			});
 		} else {
@@ -244,6 +312,7 @@ export class ShaderEditor implements ViewComponent {
 		Controller.dispatchEvent('resetshader', {
 			detail: {
 				name: this.#htmlShaderSelect.value,
+				type: this.#shaderType,
 			}
 		});
 	}

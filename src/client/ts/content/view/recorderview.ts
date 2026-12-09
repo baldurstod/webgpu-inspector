@@ -4,8 +4,6 @@ import { Controller } from '../controller';
 import { Recorder } from '../recorder';
 import { ViewComponent } from './component';
 
-const ACE_URL = './assets/js/ace-builds/src-min/ace.js'
-
 type RecordView = {
 	top: number;
 	html: HTMLElement;

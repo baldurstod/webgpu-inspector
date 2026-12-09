@@ -54,14 +54,10 @@ export class Application {
 		this.#htmlRecorderView = new RecorderView(this.#recorder);
 		this.#htmlTextureViewer = new TextureViewer();
 
-		// We wait for page readiness. document.body doesn't exist before that
-		await readyPromise;
-
 		let gl: HTMLHarmonySwitchElement, gl2: HTMLHarmonySwitchElement, gpu: HTMLHarmonySwitchElement;
 
 		this.#htmlPanel = createShadowRoot('div', {
 			adoptStyles: [marketHistoryCSS],
-			parent: document.body,
 			//innerText: 'WebGPU',
 			childs: [
 				createElement('div', {
@@ -181,6 +177,11 @@ export class Application {
 				}),
 			],
 		});
+
+		// We wait for page readiness. document.body doesn't exist before that
+		await readyPromise;
+
+		document.body.append(this.#htmlPanel.host);
 	}
 
 	#initRequestAnimationFrame(): void {

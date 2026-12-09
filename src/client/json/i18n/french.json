@@ -11,6 +11,8 @@
 		"#record": "Enregistrer",
 		"#reset": "réinitialiser",
 		"#identify_shader": "Identifier le shader",
+		"#vertex_shader_short": "Vertex",
+		"#fragment_shader_short": "Fragment",
 		"": ""
 	}
 }
