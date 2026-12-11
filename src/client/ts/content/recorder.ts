@@ -317,14 +317,14 @@ export class Recorder {
 		const uniform1i = getOriginalMethod(contextType, 'uniform1i');
 		const activeTexture = getOriginalMethod(contextType, 'activeTexture');
 		const bindTexture = getOriginalMethod(contextType, 'bindTexture');
-		const compressedTexImage2D = getOriginalMethod(contextType, textureFunc);
+		const originalTextureFunc = getOriginalMethod(contextType, textureFunc);
 		const createTexture = getOriginalMethod(contextType, 'createTexture');
 		const texParameteri = getOriginalMethod(contextType, 'texParameteri');
 		const getExtension = getOriginalMethod(contextType, 'getExtension');
 		const viewport = getOriginalMethod(contextType, 'viewport');
 		if (!createProgram || !createShader || !shaderSource || !compileShader || !getShaderParameter
 			|| !linkProgram || !attachShader || !getProgramParameter || !drawElements || !useProgram || !getUniformLocation
-			|| !uniform1i || !activeTexture || !bindTexture || !compressedTexImage2D || !createTexture || !texParameteri || !getExtension
+			|| !uniform1i || !activeTexture || !bindTexture || !originalTextureFunc || !createTexture || !texParameteri || !getExtension
 			|| !viewport
 		) {
 			return;
@@ -368,8 +368,6 @@ export class Recorder {
 			return;
 		}
 
-		console.info('start of operations');
-
 		useProgram.apply(subContext, [program]);
 
 		if (!setupVertexAttributes(contextType, subContext, program,
@@ -406,7 +404,7 @@ export class Recorder {
 		const texture = createTexture.apply(subContext) as WebGLTexture;
 		bindTexture.apply(subContext, [subContext.TEXTURE_2D, texture]);
 
-		compressedTexImage2D.apply(subContext, args);
+		originalTextureFunc.apply(subContext, args);
 
 		texParameteri.apply(subContext, [subContext.TEXTURE_2D, subContext.TEXTURE_MAG_FILTER, subContext.LINEAR]);
 		texParameteri.apply(subContext, [subContext.TEXTURE_2D, subContext.TEXTURE_MIN_FILTER, subContext.LINEAR]);

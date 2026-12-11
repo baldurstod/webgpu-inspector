@@ -7,6 +7,7 @@ export class TextureViewer implements ViewComponent {
 	readonly htmlElement = createElement('div');
 	#shadowRoot?: ShadowRoot;
 	#htmlTextures: HTMLElement;
+	readonly #textures = new Map<WebGLTexture, HTMLDivElement>();
 
 	constructor() {
 		this.#shadowRoot = this.htmlElement.attachShadow({ mode: 'closed' });
@@ -22,6 +23,11 @@ export class TextureViewer implements ViewComponent {
 	}
 
 	updateTexture(contextType: ContextType, texture: WebGLTexture, image: HTMLImageElement): void {
-		this.#htmlTextures.append(image);
+		let existing = this.#textures.get(texture);
+		if (!existing) {
+			existing = createElement('div', { parent: this.#htmlTextures, class: 'texture' });
+			this.#textures.set(texture, existing);
+		}
+		existing.replaceChildren(image);
 	}
 }
