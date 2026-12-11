@@ -1,5 +1,6 @@
+import { TypedArray } from 'harmony-types';
 import { createElement } from 'harmony-ui';
-import { Map2 } from 'harmony-utils';
+import { errorOnce, Map2, warnOnce } from 'harmony-utils';
 import { EXTENSION_NAME } from './constants';
 import { Controller, IdentifyShader, RecompileProgram, ResetShader } from './controller';
 import { getOriginalMethod } from './methods';
@@ -39,6 +40,25 @@ type UniformValue = {
 	value: any[];
 }
 
+type BufferData = {
+	target: GLenum;
+	size?: GLsizeiptr;
+	srcData?: TypedArray | DataView;
+	usage: GLenum;
+	srcOffset?: GLuint;
+	length?: GLuint;
+}
+
+type AttribPointer = {
+	name: string;
+	index: GLuint;
+	size: GLint;
+	type: GLenum;
+	normalized: GLboolean;
+	stride: GLsizei;
+	offset: GLintptr;
+}
+
 const identify_shader_glsl_v1 = `
 precision mediump float;
 precision mediump int;
@@ -72,6 +92,12 @@ export class Recorder {
 	/** Map the old uniform location to the new one */
 	readonly #uniformLocations = new Map<WebGLUniformLocation, WebGLUniformLocation | null>();
 	readonly #uniformValues = new Map<WebGLUniformLocation, UniformValue>();
+
+	/** Uniform locations known to the site */
+	readonly #siteAttribLocation = new Map2<WebGLProgram, string, GLint>();
+	readonly #attribsValues = new Map<WebGLUniformLocation, UniformValue>();
+
+	readonly #currentProgramPerContext = new Map<WebGLAnyRenderingContext, WebGLProgram | null>();
 	readonly #lastProgramUsage = new Map<WebGLProgram, DOMHighResTimeStamp>();
 	readonly #canvases: {
 		webgl?: HTMLCanvasElement;
@@ -86,6 +112,13 @@ export class Recorder {
 	readonly #textureBinding = new Map<WebGLTexture, GLenum>();//TODO: remove ?
 	readonly #seenTextures = new Set<WebGLTexture>();
 	readonly #boundTexturesPerContext = new Map<WebGLAnyRenderingContext, WebGLTexture | null>();
+	/**
+	 * Buffers
+	*/
+	readonly #boundBuffersPerContext = new Map2<WebGLAnyRenderingContext, GLenum, WebGLBuffer | null>();
+	readonly #bufferData = new Map<WebGLBuffer, BufferData>();
+	readonly #vertexAttribPointer = new Map<WebGLBuffer, AttribPointer>();
+
 	#id = 0;
 	#htmlCanvasContainer?: HTMLElement;
 
@@ -170,6 +203,7 @@ export class Recorder {
 				{
 					func.apply(context, args);
 					const program = args[0] as WebGLProgram;
+					this.#currentProgramPerContext.set(context, program);
 					this.#lastProgramUsage.set(program, performance.now());
 				}
 				break;
@@ -276,6 +310,10 @@ export class Recorder {
 				this.#boundTexturesPerContext.set(context, args[1]);
 				func.apply(context, args);
 				break;
+			case 'bindBuffer':
+				this.#boundBuffersPerContext.set(context, args[0], args[1]);
+				func.apply(context, args);
+				break;
 			case 'texImage2D':
 				this.#handleTexImage2D(contextType, context, args, 'texImage2D');
 				func.apply(context, args);
@@ -290,10 +328,100 @@ export class Recorder {
 					//console.info(`getError returned ${error}`);
 				}
 				return error;
-			default:
-				return func.apply(context, args);
+			case 'getAttribLocation':
+				{
+					// Store the uniform locations that the site is knowing about
+					const attribLocation = func.apply(context, args) as GLuint;
+					const program = args[0] as WebGLProgram;
+					const name = args[1] as string;
+
+					this.#siteAttribLocation.set(program, name, attribLocation);
+
+					return attribLocation;
+				}
+			case 'bufferData':
+				{
+					this.#processBufferData(contextType, context, args);
+					func.apply(context, args)
+				}
 				break;
+			case 'vertexAttribPointer':
+				{
+					this.#processVertexAttribPointer(contextType, context, args);
+					func.apply(context, args)
+				}
+				break;
+			default:
+				errorOnce(`unhandled function ${functionName}`);
+				return func.apply(context, args);
 		}
+	}
+
+	#processBufferData(contextType: ContextType, context: WebGLAnyRenderingContext, args: any[]): void {
+		const target = args[0];
+
+		const buffer = this.#boundBuffersPerContext.get(context, target);
+		if (!buffer) {
+			warnOnce('bufferData called but no buffer is bound to this target', { context, target });
+			return;
+		}
+
+		const data: BufferData = { target, usage: args[2] };
+
+		const sizeOrSrcData = args[1];
+		if (typeof sizeOrSrcData === 'number') {
+			data.size = sizeOrSrcData;
+		} else {
+			data.srcData = sizeOrSrcData;
+		}
+
+		if (contextType === 'webgl2') {
+			// srcOffset and length are only meaningful in a webgl2 context
+			if (args[3] !== undefined) {
+				data.srcOffset = args[3];
+			}
+			if (args[4] !== undefined) {
+				data.length = args[3];
+			}
+		}
+
+		this.#bufferData.set(buffer, data);
+	}
+
+	#processVertexAttribPointer(contextType: ContextType, context: WebGLAnyRenderingContext, args: any[]): void {
+		const buffer = this.#boundBuffersPerContext.get(context, context.ARRAY_BUFFER);
+		if (!buffer) {
+			warnOnce('vertexAttribPointer called but no buffer is bound', context);
+			return;
+		}
+
+		let name = '';
+		const index = args[0];
+
+		const program = this.#currentProgramPerContext.get(context);
+		if (program) {
+			const getActiveAttrib = getOriginalMethod(contextType, 'getActiveAttrib');
+			if (getActiveAttrib) {
+				const attribInfo = getActiveAttrib.apply(context, [program, index]) as (WebGLActiveInfo | null);
+				if (attribInfo) {
+					name = attribInfo.name;
+				} else {
+					warnOnce('vertexAttribPointer called with an index that does not exist for this program', context);
+				}
+			}
+		}
+
+		this.#vertexAttribPointer.set(buffer,
+			{
+				name,
+				index,
+				size: args[1],
+				type: args[2],
+				normalized: args[3],
+				stride: args[4],
+				offset: args[5],
+			}
+		)
 	}
 
 	#handleTexImage2D(contextType: ContextType, context: WebGLAnyRenderingContext, args: any[], textureFunc: 'texImage2D' | 'compressedTexImage2D'): void {
@@ -816,7 +944,7 @@ function setupVertexAttributes(contextType: ContextType, context: WebGLAnyRender
 
 	const activeAttributes: GLint = getProgramParameter.apply(context, [program, context.ACTIVE_ATTRIBUTES]) as GLint;
 	for (let i = 0; i < activeAttributes; i++) {
-		const attribInfo = getActiveAttrib.apply(context, [program, i]) as WebGLActiveInfo;//this.#glContext.getActiveAttrib(this.#program, i);
+		const attribInfo = getActiveAttrib.apply(context, [program, i]) as WebGLActiveInfo;
 		if (attribInfo) {
 			const attributeLocation = getAttribLocation.apply(context, [program, attribInfo.name])
 			programAttributes.set(attribInfo.name, attributeLocation);
@@ -877,11 +1005,39 @@ function getProgramUniforms(program: ProgramRecord): Map<string, WebGLUniformLoc
 		const uniformLocation = getUniformLocation.apply(program.context, [program.program, uniformInfo.name]) as WebGLUniformLocation | null;
 		if (!uniformLocation) {
 			//program.uniforms.set(attribInfo.name, uniformLocation);
-			console.error(`${EXTENSION_NAME} getUniformLocation returned null for uniform ${uniformInfo.name}`, program);
+			errorOnce(`${EXTENSION_NAME} getUniformLocation returned null for uniform ${uniformInfo.name}`, program);
 			continue;
 		}
 
 		result.set(uniformInfo.name.replace('[0]', ''), uniformLocation);
+	}
+	return result;
+}
+
+function getProgramAttribs(program: ProgramRecord): Map<string, GLint> | null {
+	const getProgramParameter = getOriginalMethod(program.contextType, 'getProgramParameter');
+	const getActiveAttrib = getOriginalMethod(program.contextType, 'getActiveAttrib');
+	const getAttribLocation = getOriginalMethod(program.contextType, 'getAttribLocation');
+	if (!getProgramParameter || !getActiveAttrib || !getAttribLocation) {
+		return null;
+	}
+
+	const activeAttributes: GLint = getProgramParameter.apply(program.context, [program.program, program.context.ACTIVE_ATTRIBUTES]);
+	const result = new Map<string, GLint>();
+	for (let i = 0; i < activeAttributes; i++) {
+		const attribInfo = getActiveAttrib.apply(program.context, [program.program, i]) as WebGLActiveInfo;
+		if (!attribInfo) {
+			console.error(`${EXTENSION_NAME} getAttribLocation returned null for attribute ${i}`, program);
+			continue;
+		}
+
+		const attribLocation = getAttribLocation.apply(program.context, [program.program, attribInfo.name]) as GLint;
+		if (!attribLocation) {
+			console.error(`${EXTENSION_NAME} getAttribLocation returned null for attribute ${attribInfo.name}`, program);
+			continue;
+		}
+
+		result.set(attribInfo.name.replace('[0]', ''), attribLocation);
 	}
 	return result;
 }

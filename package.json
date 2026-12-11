@@ -34,6 +34,7 @@
     "gl-matrix": "^3.4.4",
     "harmony-browser-utils": "github:baldurstod/harmony-browser-utils",
     "harmony-svg": "github:baldurstod/harmony-svg",
+    "harmony-types": "github:baldurstod/harmony-types",
     "harmony-ui": "github:baldurstod/harmony-ui",
     "translations": "github:baldurstod/translations"
   }
