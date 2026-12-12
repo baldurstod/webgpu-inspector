@@ -115,6 +115,10 @@ export class ShaderEditor implements ViewComponent {
 			this.#programs.set(event.detail.name, event.detail);
 			this.#reloadProgramList();
 		});
+		Controller.addEventListener('programlinked', (event) => {
+			this.#programs.set(event.detail.name, event.detail);
+			this.#reloadProgramList();
+		});
 
 		/*
 		Controller.addEventListener('shaderdeleted', (event) => {
@@ -159,7 +163,7 @@ export class ShaderEditor implements ViewComponent {
 			createElement('option', {
 				class: 'shader-editor-shader-list-shader',
 				value: `${program.name}`,
-				innerText: `${program.name}`,
+				innerText: `${program.name} ${program.label}`,
 				'data-shader': true,
 				parent: this.#htmlShaderSelect,
 				/*

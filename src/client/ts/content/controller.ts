@@ -12,6 +12,7 @@ export type ControllerEvent =
 	| 'requestanimationframe'
 	| 'textureupdated'
 	| 'attachshader'
+	| 'programlinked'
 	;
 
 // Same as CustomEventInit with required detail
@@ -31,6 +32,7 @@ export class Controller {
 	static addEventListener(type: 'requestanimationframe', callback: (evt: CustomEvent<DOMHighResTimeStamp>) => void, options?: AddEventListenerOptions | boolean): void;
 	static addEventListener(type: 'textureupdated', callback: (evt: CustomEvent<TextureUpdatedDetail>) => void, options?: AddEventListenerOptions | boolean): void;
 	static addEventListener(type: 'attachshader', callback: (evt: CustomEvent<ProgramRecord>) => void, options?: AddEventListenerOptions | boolean): void;
+	static addEventListener(type: 'programlinked', callback: (evt: CustomEvent<ProgramRecord>) => void, options?: AddEventListenerOptions | boolean): void;
 	static addEventListener(type: ControllerEvent, callback: (evt: CustomEvent) => void, options?: AddEventListenerOptions | boolean): void {
 		this.#eventTarget.addEventListener(type, callback as (evt: Event) => void, options);
 	}
@@ -44,6 +46,7 @@ export class Controller {
 	static dispatchEvent(type: 'requestanimationframe', options: ControllerEventInit<DOMHighResTimeStamp>): boolean;
 	static dispatchEvent(type: 'textureupdated', options: ControllerEventInit<TextureUpdatedDetail>): boolean;
 	static dispatchEvent(type: 'attachshader', options: ControllerEventInit<ProgramRecord>): boolean;
+	static dispatchEvent(type: 'programlinked', options: ControllerEventInit<ProgramRecord>): boolean;
 	static dispatchEvent<T>(type: ControllerEvent, options?: CustomEventInit<T>): boolean {
 		return this.#eventTarget.dispatchEvent(new CustomEvent<T>(type, options));
 	}

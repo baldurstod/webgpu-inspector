@@ -3,6 +3,7 @@ import { createElement } from 'harmony-ui';
 import { errorOnce, Map2, warnOnce } from 'harmony-utils';
 import { EXTENSION_NAME } from './constants';
 import { Controller, IdentifyShader, RecompileProgram, ResetShader } from './controller';
+import { crc32 } from './crc32';
 import { getOriginalMethod } from './methods';
 import { readyPromise } from './ready';
 import { ContextType, Record } from './record';
@@ -27,6 +28,7 @@ export type ShaderRecord = {
 
 export type ProgramRecord = {
 	name: string;
+	label: string;
 	program: WebGLProgram;
 	contextType: ContextType;
 	context: WebGLAnyRenderingContext;
@@ -90,7 +92,7 @@ export class Recorder {
 	/** Uniform locations known to the site */
 	readonly #siteUniformLocation = new Map2<WebGLProgram, string, WebGLUniformLocation | null>();
 	/** Map the old uniform location to the new one */
-	readonly #uniformLocations = new Map<WebGLUniformLocation, WebGLUniformLocation | null>();
+	readonly #uniformLocationsRemap = new Map<WebGLUniformLocation, WebGLUniformLocation | null>();
 	readonly #uniformValues = new Map<WebGLUniformLocation, UniformValue>();
 
 	/** Uniform locations known to the site */
@@ -186,13 +188,31 @@ export class Recorder {
 		return `Shader ${++this.#currentProgramId}`;
 	}
 
+	#updateProgramLabel(program: ProgramRecord): void {
+		let source = '';
+
+		const shaders = [program.vertex, program.fragment];
+
+		for (const shader of shaders) {
+			if (!shader) {
+				continue;
+			}
+			const s = this.#shaders.get(shader);
+			if (s) {
+				source += s.source ?? '';
+			}
+		}
+		const crc = crc32(source);
+		program.label = String(crc);
+	}
+
 	#processRecord(contextType: ContextType, context: WebGLAnyRenderingContext, functionName: string, func: Function, args: any[]): any {
 		switch (functionName) {
 			case 'createProgram':
 				{
 					const program = func.apply(context, args);
 					const name = this.#getProgramName();
-					const programRecord: ProgramRecord = { name, program, contextType, context, };
+					const programRecord: ProgramRecord = { name, label: '', program, contextType, context, };
 					this.#programs.set(program, programRecord);
 					this.#programsByName.set(name, programRecord);
 					//console.debug(`A ${contextType} program was created`, result, args[0]);
@@ -216,6 +236,7 @@ export class Recorder {
 				program[type] = args[1];
 
 				Controller.dispatchEvent('attachshader', { detail: program });
+				this.#updateProgramLabel(program);
 				//console.debug(`A ${contextType} shader was attached`, args[0], args[1]);
 				//console.debug(program);
 				break;
@@ -248,6 +269,8 @@ export class Recorder {
 			case 'linkProgram':
 				{
 					func.apply(context, args);
+					const program = this.#getProgram(contextType, context, args[0]);
+					this.#updateProgramLabel(program);
 				}
 				break;
 			case 'getUniformLocation':
@@ -285,7 +308,7 @@ export class Recorder {
 			case 'uniformMatrix4fv':
 				{
 					const oldLocation = args[0];
-					const newLocation = this.#uniformLocations.get(oldLocation);
+					const newLocation = this.#uniformLocationsRemap.get(oldLocation);
 
 					if (newLocation === null) {
 						// The new location is null, meaning the uniform doesn't exist anymore
@@ -679,7 +702,7 @@ export class Recorder {
 		// Program should exist at this point, but just in case
 		if (!programRecord) {
 			const name = this.#getProgramName();
-			programRecord = { name, program: webGLProgram, contextType, context, };
+			programRecord = { name, label: '', program: webGLProgram, contextType, context, };
 			this.#programs.set(webGLProgram, programRecord);
 			this.#programsByName.set(name, programRecord);
 		}
@@ -778,7 +801,7 @@ export class Recorder {
 			// Map the old uniforms to the new uniforms
 			const programUniforms = this.#siteUniformLocation.getSubMap(program);
 			if (!programUniforms) {
-				console.error(`${EXTENSION_NAME} failed to get site knonw uniforms after linking `, programRecord);
+				console.error(`${EXTENSION_NAME} failed to get site known uniforms after linking `, programRecord);
 				continue;
 			}
 
@@ -793,11 +816,11 @@ export class Recorder {
 				const newUniform = newUniforms.get(name);
 				if (!newUniform) {
 					// Set the location to null, which will discard calls to uniform[1234][fi][v]
-					this.#uniformLocations.set(oldUniform, null);
+					this.#uniformLocationsRemap.set(oldUniform, null);
 					continue;
 				}
 
-				this.#uniformLocations.set(oldUniform, newUniform);
+				this.#uniformLocationsRemap.set(oldUniform, newUniform);
 
 				// Set the new value, the site may not update the value by itself
 				const value = this.#uniformValues.get(oldUniform);
@@ -1005,7 +1028,7 @@ function getProgramUniforms(program: ProgramRecord): Map<string, WebGLUniformLoc
 		const uniformLocation = getUniformLocation.apply(program.context, [program.program, uniformInfo.name]) as WebGLUniformLocation | null;
 		if (!uniformLocation) {
 			//program.uniforms.set(attribInfo.name, uniformLocation);
-			errorOnce(`${EXTENSION_NAME} getUniformLocation returned null for uniform ${uniformInfo.name}`, program);
+			errorOnce(`${EXTENSION_NAME} getUniformLocation returned null for uniform ${uniformInfo.name} index ${i}`, program);
 			continue;
 		}
 
